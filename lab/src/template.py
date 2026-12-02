@@ -1,6 +1,6 @@
-"""LAB 18 Starter Template — Day 18: Data Pipelines (LogiX-VN Zero-Key Edition).
+"""LAB 18 Data Pipelines — Day 18: Data Pipelines (LogiX-VN Zero-Key Edition).
 
-Complete the 7 numbered TODO functions across the 5 Core Milestones:
+Functions for the five core milestones:
 - Milestone 1 (Core): run_delete_visibility_drill
 - Milestone 2 (Core): write_order_and_outbox_atomic, route_outbox_event
 - Milestone 3 (Core — Primary Grading Proof): consume_batch_with_sink, run_crash_and_replay_proof
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from pipeline_engine import (
     CodSinkTable,
@@ -37,7 +37,7 @@ def run_delete_visibility_drill(
     delete_shipment_id: str = "LX-DEL-001",
     hop_shipment_id: str = "LX-HOP-001",
 ) -> Dict[str, Any]:
-    """TODO 1: Demonstrate that nightly batch misses hard-delete & intermediate states,
+    """Demonstrate that nightly batch misses hard-delete & intermediate states,
     while log-based CDC emits intermediate updates, delete event (op='d'), and tombstone (value=None).
 
     Expected return keys:
@@ -96,7 +96,7 @@ def write_order_and_outbox_atomic(
     event_type: str = "ShipmentCreated",
     fail_after_order: bool = False,
 ) -> bool:
-    """TODO 2: Insert order into `cod_shipments` and outbox record into `outbox_events`
+    """Insert order into `cod_shipments` and outbox record into `outbox_events`
     inside ONE atomic SQLite transaction (`with db.transaction():`).
 
     If `fail_after_order=True`, raise RuntimeError AFTER inserting the order and BEFORE
@@ -122,7 +122,7 @@ def route_outbox_event(
     outbox_record: Dict[str, Any],
     topic_prefix: str = "logix",
 ) -> KafkaMessage:
-    """TODO 3: Simulate Debezium Outbox Event Router SMT.
+    """Simulate Debezium Outbox Event Router SMT.
 
     Routing rules:
         - Destination topic: f"{topic_prefix}.outbox.event.{outbox_record['aggregatetype']}"
@@ -149,7 +149,7 @@ def consume_batch_with_sink(
     sink: CodSinkTable,
     crash_after_n: Optional[int] = None,
 ) -> int:
-    """TODO 4: Consume uncommitted messages from `broker` (in LSN order via `poll_ordered_by_lsn`)
+    """Consume uncommitted messages from `broker` (in LSN order via `poll_ordered_by_lsn`)
     and apply them to `sink` using at-least-once semantics (write sink BEFORE committing offset).
 
     Requirements:
@@ -193,7 +193,7 @@ def run_crash_and_replay_proof(
     events_path: Optional[Path] = None,
     crash_after_n: int = 4,
 ) -> Dict[str, Any]:
-    """TODO 5: Run the primary LAB 18 grading proof on `raw-data/logix_cod_events.jsonl`:
+    """Run the primary LAB 18 grading proof on `raw-data/logix_cod_events.jsonl`:
     1. Golden Run (Merge Sink, no crash) -> golden_count, golden_total_cod_vnd, golden_sha256
     2. Crash-and-Replay on Merge Sink (crash after `crash_after_n` msgs before offset commit,
        catch SimulatedCrashError, then replay from prior uncommitted offsets) -> merge_* metrics
@@ -257,7 +257,7 @@ def run_slot_hygiene_drill(
     wal_alert_threshold_bytes: int = 32768,
     noise_writes: int = 12,
 ) -> Dict[str, Any]:
-    """TODO 6: Simulate stopped connector -> WAL retention alert -> recovery via heartbeat & drop slot.
+    """Simulate stopped connector -> WAL retention alert -> recovery via heartbeat & drop slot.
 
     Steps:
         1. Create SourceDatabase and replication slot "logix_cod_slot" at LSN 0.
@@ -293,7 +293,7 @@ def check_schema_evolution_backward(
     subject: str,
     candidate_schema: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """TODO 7: Validate `candidate_schema` against the latest registered schema under BACKWARD compatibility.
+    """Validate `candidate_schema` against the latest registered schema under BACKWARD compatibility.
 
     BACKWARD rules (new consumer reading old producer data):
         - If no previous schema exists for `subject`: compatible=True, register and return.
@@ -308,19 +308,28 @@ def check_schema_evolution_backward(
         - breaking_fields: List[str]
         - reasons: List[str]
     """
-    # TODO 7: Implement BACKWARD compatibility check.
-    _ = (registry, subject, candidate_schema)
+    previous = registry.get_latest_schema(subject)
+    issues = {}
+    if previous is not None:
+        old_types = {field["name"]: field["type"] for field in previous["fields"]}
+        for field in candidate_schema["fields"]:
+            name = field["name"]
+            if name in old_types:
+                if field["type"] != old_types[name]:
+                    issues[name] = f"{name} changed from {old_types[name]} to {field['type']}"
+            elif field.get("required", True) and "default" not in field:
+                issues[name] = f"New required field {name} has no default"
     return {
-        "compatible": False,
-        "registered_version": None,
-        "breaking_fields": [],
-        "reasons": ["Not implemented yet"],
+        "compatible": not issues,
+        "registered_version": None if issues else registry.register_raw(subject, candidate_schema),
+        "breaking_fields": list(issues),
+        "reasons": list(issues.values()),
     }
 
 
 def main() -> None:
     """Smoke runner so the starter executes cleanly out of the box (Gate G7)."""
-    print("=== LAB 18 Smoke Run (Starter Template) ===")
+    print("=== LAB 18 Smoke Run (Data Pipelines) ===")
     m1 = run_delete_visibility_drill()
     print(f"[M1 Delete Visibility]  batch_saw_delete={m1['batch_saw_delete']} | tombstones={len(m1['tombstone_events'])}")
 
@@ -350,7 +359,7 @@ def main() -> None:
         reg = LocalSchemaRegistry(compatibility="BACKWARD")
         r1 = check_schema_evolution_backward(reg, schemas["subject"], schemas["v1_baseline"])
         print(f"[M5 Schema BACKWARD]    v1_compatible={r1['compatible']}")
-    print("Starter template ran cleanly without crashing. Now complete TODO 1-7!")
+    print("Lab 18 smoke run complete.")
 
 
 if __name__ == "__main__":
