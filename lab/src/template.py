@@ -166,9 +166,27 @@ def consume_batch_with_sink(
            for every touched partition.
         6. Return number of processed messages.
     """
-    # TODO 4: Replace placeholder with at-least-once consumer loop.
-    _ = (broker, topic, group_id, sink, crash_after_n)
-    return 0
+    next_offsets = {}
+    processed = 0
+    write = sink.upsert_shipment if sink.mode == "merge" else sink.append_shipment
+    for msg in broker.poll_ordered_by_lsn(topic, group_id):
+        value = msg.value
+        if value is not None:
+            lsn = int(value["lsn"])
+            if value["op"] in ("c", "u", "r"):
+                row = value["after"]
+                write(row["shipment_id"], row["depot_id"], row["cod_amount_vnd"], row["status"], lsn)
+            elif value["op"] == "d" and sink.mode == "merge":
+                before = value.get("before") or {}
+                sink.delete_shipment(before.get("shipment_id", msg.key), lsn)
+        processed += 1
+        if processed == crash_after_n:
+            raise SimulatedCrashError(f"Crash after {processed} messages, before offset commit")
+        next_offsets[msg.partition] = max(next_offsets.get(msg.partition, 0), msg.offset + 1)
+
+    for partition, next_offset in next_offsets.items():
+        broker.commit_offset(topic, group_id, partition, next_offset)
+    return processed
 
 
 def run_crash_and_replay_proof(
@@ -199,24 +217,36 @@ def run_crash_and_replay_proof(
         - append_baseline_sha256: str
         - replay_extra_rows: int (append_count - append_baseline_count)
     """
-    # TODO 5: Implement Golden Run vs. Merge Crash-Replay vs. Append Crash-Replay.
-    _ = (events_path, crash_after_n)
+    path = events_path or RAW_DATA_DIR / "logix_cod_events.jsonl"
+    with path.open(encoding="utf-8") as stream:
+        events = [json.loads(line) for line in stream if line.strip()]
+    topic = "logix.public.cod_shipments"
+    group = "settlement"
+
+    def run(mode: str, crash_at: Optional[int]) -> Dict[str, Any]:
+        broker = LocalKafkaBroker()
+        broker.create_topic(topic, num_partitions=6)
+        for event in events:
+            broker.produce(topic, key=event["key"], value=event["value"])
+        sink = CodSinkTable(mode=mode)
+        try:
+            consume_batch_with_sink(broker, topic, group, sink, crash_at)
+        except SimulatedCrashError:
+            consume_batch_with_sink(broker, topic, group, sink)
+        return {"count": sink.row_count(), "total_cod_vnd": sink.total_cod_vnd(),
+                "sha256": sink.sha256_checksum()}
+
+    runs = {
+        "golden": run("merge", None),
+        "merge": run("merge", crash_after_n),
+        "append_baseline": run("append", None),
+        "append": run("append", crash_after_n),
+    }
     return {
-        "golden_count": 0,
-        "golden_total_cod_vnd": 0,
-        "golden_sha256": "",
-        "merge_count": 0,
-        "merge_total_cod_vnd": 0,
-        "merge_sha256": "",
-        "merge_matches_golden": False,
-        "append_count": 0,
-        "append_total_cod_vnd": 0,
-        "append_sha256": "",
-        "append_corrupted": False,
-        "append_baseline_count": 0,
-        "append_baseline_total_cod_vnd": 0,
-        "append_baseline_sha256": "",
-        "replay_extra_rows": 0,
+        **{f"{name}_{key}": value for name, metrics in runs.items() for key, value in metrics.items()},
+        "merge_matches_golden": runs["merge"] == runs["golden"],
+        "append_corrupted": runs["append"] != runs["golden"],
+        "replay_extra_rows": runs["append"]["count"] - runs["append_baseline"]["count"],
     }
 
 
